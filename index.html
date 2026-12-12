@@ -67,7 +67,8 @@
     <span><span id="quelle"></span> Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span>
     <span class="tontest">Ton testen:
       <button type="button" data-ton="günstig">günstig</button>
-      <button type="button" data-ton="teuer">teuer</button></span>
+      <button type="button" data-ton="teuer">teuer</button>
+      <button type="button" data-ton="lüften">lüften</button></span>
     <span id="stand"></span>
   </div>
 
@@ -82,12 +83,14 @@ const NACHT_VON = 23;           // ab 23:00 dunkel
 const NACHT_BIS = 6;            // bis 06:00
 const WACH_SEKUNDEN = 60;       // nach Antippen so lange hell
 let wachBis = 0;
-// ---- Tonsignal beim Wechsel der Preisstufe (nicht im Nachtmodus) ----
+// ---- Tonsignale (nicht im Nachtmodus) ----
 const TON_GUENSTIG = true;      // aufsteigende Melodie, wenn eine günstige Phase beginnt
 const TON_TEUER = true;         // absteigende Melodie, wenn eine teure Phase beginnt
+const ERINNERN_STUNDEN = 1;     // solange es günstig/teuer bleibt: alle … Stunden kurz erinnern (0 = nie)
+const LUEFT_ZEITEN = ['08:30', '13:30', '19:30'];   // Lüftungston, nur wenn Lüften gerade trocknet ([] = nie)
 const TON_LAUTSTAERKE = 0.3;    // 0 … 1
 const TON_TEMPO = 0.22;         // Sekunden je Schlag (kleiner = schneller)
-let audio = null, letzteStufe = null;
+let audio = null, tonStand = null;
 function tonFreigeben() {
   try {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
@@ -116,7 +119,28 @@ const TON_FUER = {
   'günstig': [[523, 1], [659, 1], [784, 1], [1047, 2], [784, 1], [1047, 1], [1319, 5]],
   // a-Moll, fällt nach unten: a' e' c' a' · e' c' a (lang)
   'teuer': [[880, 1], [659, 1], [523, 1], [880, 2], [659, 1], [523, 1], [440, 5]],
+  // Erinnerung: nur der Anfang der jeweiligen Melodie
+  'günstig-kurz': [[523, 1], [659, 1], [784, 1], [1047, 4]],
+  'teuer-kurz': [[880, 1], [659, 1], [523, 1], [440, 4]],
+  // zweimal "Kuckuck"
+  'lüften': [[784, 1], [659, 3], [784, 1], [659, 4]],
 };
+// Welcher Ton ist jetzt dran? Merkt sich in stand, was schon gespielt wurde.
+function tonFaellig(stand, stufe, w, nacht, lueftenLohnt) {
+  const tag = h => Math.floor(Date.parse(w.ymd + 'T00:00Z') / 3600e3) + h, std = tag(w.h), faellig = [];
+  if (!stand) return { stand: { stufe, seit: std, std, lueft: w.ymd + w.hm }, faellig };   // beim Öffnen still
+  const neu = { ...stand };
+  if (stufe !== stand.stufe) {
+    neu.stufe = stufe; neu.seit = std;
+    if (stufe !== 'mittel') faellig.push(stufe);
+  } else if (std !== stand.std && stufe !== 'mittel' && ERINNERN_STUNDEN && (std - stand.seit) % ERINNERN_STUNDEN === 0) faellig.push(stufe + '-kurz');
+  neu.std = std;
+  const erlaubt = faellig.filter(x => x.startsWith('günstig') ? TON_GUENSTIG : TON_TEUER);
+  const z = LUEFT_ZEITEN.find(t => stand.lueft < w.ymd + t && w.ymd + t <= w.ymd + w.hm);
+  neu.lueft = w.ymd + w.hm;
+  if (z && lueftenLohnt) { erlaubt.push('lüften'); neu.lueftenBis = Date.now() + 15 * 60e3; }
+  return { stand: neu, faellig: nacht ? [] : erlaubt };
+}
 document.querySelectorAll('[data-ton]').forEach(b => b.addEventListener('click', async ev => {
   ev.stopPropagation();                        // Testknopf soll nicht ins Vollbild schalten
   tonFreigeben();
@@ -135,7 +159,7 @@ let hours = [];      // Viertelstunden: {start, end, ymd, h, hm, boerse, gesamt,
 const INNEN_TEMP = 23;          // °C innen (Heizung)
 const INNEN_RF = 55;            // % innen, nur für die Wahl der "besten" Stunde
 const LUEFT_VON = 7, LUEFT_BIS = 22;   // nur Empfehlungen zwischen 7 und 22 Uhr
-let wetter = null;
+let wetter = null, lueftenLohnt = false;
 // absolute Feuchte in g/m³ aus Temperatur (°C) und relativer Feuchte (%)
 function absFeuchte(t, rf) { return 6.112 * Math.exp(17.67 * t / (t + 243.5)) * rf * 2.1674 / (273.15 + t); }
 async function loadWetter() {
@@ -151,6 +175,7 @@ async function loadWetter() {
 function renderLueften(w) {
   const el = document.getElementById('lueften');
   el.replaceChildren();
+  lueftenLohnt = false;
   if (!wetter) return;
   const add = (t, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = t; el.appendChild(e); };
   if (!wetter.hourly) { add('Lüften: Wetter nicht verfügbar'); return; }
@@ -170,6 +195,8 @@ function renderLueften(w) {
   const c = wetter.current, ahJetzt = absFeuchte(c.temperature_2m, c.relative_humidity_2m);
   // ab welcher Luftfeuchte innen (bei INNEN_TEMP) trocknet Lüften jetzt? (1 g/m³ Abstand)
   const schwelle = Math.ceil((ahJetzt + 1) / absFeuchte(INNEN_TEMP, 100) * 100 / 5) * 5;
+  lueftenLohnt = schwelle <= INNEN_RF;
+  if (tonStand && tonStand.lueftenBis > Date.now()) add('Jetzt lüften! ', true);
   add('Lüften lohnt jetzt, wenn innen ');
   add(schwelle >= 100 ? 'nie – außen zu feucht' : 'über ' + schwelle + ' % Luftfeuchte', true);
   if (schwelle < 100) add(` (bei ${INNEN_TEMP} °C)`);
@@ -315,11 +342,12 @@ function render() {
     + (lock && !lock.released ? ' · Bildschirm bleibt an' : '');
   document.getElementById('quelle').textContent = cur && cur.grob ? 'Ersatzquelle aWATTar: nur Stundenpreise.'
     : 'Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0. Wetter: Open-Meteo.com.';
-  // Ton bei Wechsel der Stufe (Stundenmittel)
+  // Töne: Wechsel der Stufe (Stundenmittel), stündliche Erinnerung, Lüften
   if (cur) {
-    if (letzteStufe && cur.stdStufe !== letzteStufe && !nacht
-        && ((cur.stdStufe === 'günstig' && TON_GUENSTIG) || (cur.stdStufe === 'teuer' && TON_TEUER))) ton(TON_FUER[cur.stdStufe]);
-    letzteStufe = cur.stdStufe;
+    const r = tonFaellig(tonStand, cur.stdStufe, w, nacht, lueftenLohnt);
+    tonStand = r.stand;
+    r.faellig.forEach(x => ton(TON_FUER[x]));
+    if (r.faellig.includes('lüften')) renderLueften(w);
   }
 }
 
