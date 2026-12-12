@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="de-AT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>Strompreis jetzt</title>
+<style>
+  :root {
+    --bg: #111; --fg: #f2f2f2; --muted: #9a9a9a; --line: #333;
+    --ok: #2fbf71; --mid: #e0b43a; --bad: #e5534b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 3vmin 4vmin; gap: 2vmin; user-select: none; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 2vmin; flex-wrap: wrap; }
+  .clock { font-size: 5vmin; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .label { font-size: 4vmin; color: var(--muted); }
+  .now { display: flex; align-items: baseline; gap: 2vmin; flex-wrap: wrap; }
+  .price { font-size: 24vmin; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .unit { font-size: 6vmin; color: var(--muted); }
+  .badge { font-size: 5vmin; font-weight: 600; padding: .3em .7em; border-radius: 1em; color: #111; }
+  .info { font-size: 3.6vmin; color: var(--muted); line-height: 1.5; }
+  .info b { color: var(--fg); font-weight: 600; }
+  .days { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 3vmin; min-height: 0; }
+  @media (orientation: portrait) { .days { grid-template-columns: 1fr; } }
+  .day { display: flex; flex-direction: column; min-height: 0; }
+  .day h2 { font-size: 3.6vmin; font-weight: 600; margin: 0 0 1vmin; color: var(--muted); }
+  .bars { flex: 1; display: flex; align-items: flex-end; gap: 1px; border-bottom: 1px solid var(--line); position: relative; min-height: 12vmin; }
+  .bar { flex: 1 1 0; min-width: 0; border-radius: .2vmin .2vmin 0 0; position: relative; opacity: .85; }
+  .bar.now { opacity: 1; outline: .5vmin solid var(--fg); outline-offset: .3vmin; z-index: 2; }
+  .ticks { display: flex; font-size: 2.6vmin; color: var(--muted); margin-top: .6vmin; }
+  .ticks span { flex: 1 1 0; min-width: 0; text-align: left; white-space: nowrap; }
+  .empty { color: var(--muted); font-size: 3.4vmin; margin: auto; }
+  .foot { font-size: 2.4vmin; color: var(--muted); display: flex; justify-content: space-between; gap: 2vmin; flex-wrap: wrap; }
+  .err { color: var(--bad); }
+  .tontest button { font: inherit; font-size: max(2.6vmin, 13px); color: var(--fg); background: #222; border: 1px solid #555;
+    border-radius: .6em; padding: .5em 1em; margin-left: .4em; cursor: pointer; }
+  .tontest button:active { background: #444; }
+  /* Nachtmodus: fast schwarz, nur noch schwach lesbar */
+  body { transition: filter 1.5s ease; }
+  body.night { filter: brightness(.15); }
+  body.night .days, body.night .foot, body.night .info { visibility: hidden; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="label">Strompreis jetzt</div>
+    <div class="clock" id="clock">--:--</div>
+  </div>
+  <div class="now">
+    <div class="price" id="price">--,-</div>
+    <div class="unit">ct/kWh</div>
+    <div class="badge" id="badge" hidden></div>
+  </div>
+  <div class="info" id="info">Lade Preise …</div>
+  <div class="info" id="lueften"></div>
+  <div class="days">
+    <div class="day"><h2 id="h0">Heute</h2><div class="bars" id="bars0"></div><div class="ticks" id="ticks0"></div></div>
+    <div class="day"><h2 id="h1">Morgen</h2><div class="bars" id="bars1"></div><div class="ticks" id="ticks1"></div></div>
+  </div>
+  <div class="foot">
+    <span><span id="quelle"></span> Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span>
+    <span class="tontest">Ton testen:
+      <button type="button" data-ton="günstig">günstig</button>
+      <button type="button" data-ton="teuer">teuer</button></span>
+    <span id="stand"></span>
+  </div>
+
+<script>
+// ---- Tarif (brutto, ct/kWh) – bei Änderungen hier anpassen ----
+const AUFSCHLAG = 1.2;          // eFriends FLEX15
+const NETZ = 8.1324;            // LINZ NETZ 2026 inkl. Abgaben, 20 % USt
+const NETZ_SOMMER = 6.8004;     // Apr–Sep, 10–16 Uhr
+const TZ = 'Europe/Vienna';
+// ---- Nachtmodus (österreichische Zeit) ----
+const NACHT_VON = 23;           // ab 23:00 dunkel
+const NACHT_BIS = 6;            // bis 06:00
+const WACH_SEKUNDEN = 60;       // nach Antippen so lange hell
+let wachBis = 0;
+// ---- Tonsignal beim Wechsel der Preisstufe (nicht im Nachtmodus) ----
+const TON_GUENSTIG = true;      // aufsteigende Melodie, wenn eine günstige Phase beginnt
+const TON_TEUER = true;         // absteigende Melodie, wenn eine teure Phase beginnt
+const TON_LAUTSTAERKE = 0.3;    // 0 … 1
+const TON_TEMPO = 0.22;         // Sekunden je Schlag (kleiner = schneller)
+let audio = null, letzteStufe = null;
+function tonFreigeben() {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+  } catch (e) {}
+}
+function ton(noten) {              // noten: [Frequenz in Hz, Länge in Schlägen]
+  if (!audio || audio.state !== 'running') return;
+  let t = audio.currentTime + 0.05;
+  noten.forEach(([f, schlaege]) => {
+    const klang = schlaege * TON_TEMPO + 0.5;       // Töne klingen wie eine Glocke ineinander
+    [[1, 1], [2, 0.25]].forEach(([oberton, anteil]) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'sine'; o.frequency.value = f * oberton;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(TON_LAUTSTAERKE * anteil, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + klang);
+      o.connect(g).connect(audio.destination);
+      o.start(t); o.stop(t + klang + 0.05);
+    });
+    t += schlaege * TON_TEMPO;
+  });
+}
+const TON_FUER = {
+  // C-Dur, steigt nach oben: c e g c' · g c' e' (lang)
+  'günstig': [[523, 1], [659, 1], [784, 1], [1047, 2], [784, 1], [1047, 1], [1319, 5]],
+  // a-Moll, fällt nach unten: a' e' c' a' · e' c' a (lang)
+  'teuer': [[880, 1], [659, 1], [523, 1], [880, 2], [659, 1], [523, 1], [440, 5]],
+};
+document.querySelectorAll('[data-ton]').forEach(b => b.addEventListener('click', async ev => {
+  ev.stopPropagation();                        // Testknopf soll nicht ins Vollbild schalten
+  tonFreigeben();
+  if (!audio) return;
+  await audio.resume();
+  ton(TON_FUER[b.dataset.ton]);
+  render();
+}));
+
+const fmt1 = new Intl.NumberFormat('de-AT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const COLORS = { 'günstig': 'var(--ok)', 'mittel': 'var(--mid)', 'teuer': 'var(--bad)' };
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+let hours = [];      // Viertelstunden: {start, end, ymd, h, hm, boerse, gesamt, stufe, stdStufe}
+
+// ---- Lüften (Wetter Linz, Open-Meteo) ----
+const INNEN_TEMP = 23;          // °C innen (Heizung)
+const INNEN_RF = 55;            // % innen, nur für die Wahl der "besten" Stunde
+const LUEFT_VON = 7, LUEFT_BIS = 22;   // nur Empfehlungen zwischen 7 und 22 Uhr
+let wetter = null;
+// absolute Feuchte in g/m³ aus Temperatur (°C) und relativer Feuchte (%)
+function absFeuchte(t, rf) { return 6.112 * Math.exp(17.67 * t / (t + 243.5)) * rf * 2.1674 / (273.15 + t); }
+async function loadWetter() {
+  try {
+    const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=48.306&longitude=14.286'
+      + '&current=temperature_2m,relative_humidity_2m&hourly=temperature_2m,relative_humidity_2m,precipitation_probability'
+      + '&timezone=Europe%2FVienna&forecast_days=3', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    wetter = await r.json();
+  } catch (e) { wetter = wetter || { fehler: e.message || String(e) }; }
+  render();
+}
+function renderLueften(w) {
+  const el = document.getElementById('lueften');
+  el.replaceChildren();
+  if (!wetter) return;
+  const add = (t, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = t; el.appendChild(e); };
+  if (!wetter.hourly) { add('Lüften: Wetter nicht verfügbar'); return; }
+  const innen = absFeuchte(INNEN_TEMP, INNEN_RF);
+  const H = wetter.hourly, jetztKey = `${w.ymd}T${String(w.h).padStart(2, '0')}:00`;
+  const i0 = H.time.indexOf(jetztKey);
+  const kand = [];
+  for (let i = Math.max(0, i0); i0 >= 0 && i < Math.min(H.time.length, i0 + 24); i++) {
+    const h = +H.time[i].slice(11, 13);
+    if (h < LUEFT_VON || h >= LUEFT_BIS || (H.precipitation_probability[i] ?? 0) > 60) continue;
+    kand.push({ i, h, ymd: H.time[i].slice(0, 10), t: H.temperature_2m[i], ah: absFeuchte(H.temperature_2m[i], H.relative_humidity_2m[i]) });
+  }
+  // trocknet, wenn außen deutlich weniger Wasser in der Luft ist; davon die wärmste Stunde (weniger Wärmeverlust)
+  const trocken = kand.filter(k => k.ah < innen - 1);
+  const best = trocken.length ? trocken.reduce((a, b) => (b.t > a.t ? b : a))
+             : kand.length ? kand.reduce((a, b) => (b.ah < a.ah ? b : a)) : null;
+  const c = wetter.current, ahJetzt = absFeuchte(c.temperature_2m, c.relative_humidity_2m);
+  // ab welcher Luftfeuchte innen (bei INNEN_TEMP) trocknet Lüften jetzt? (1 g/m³ Abstand)
+  const schwelle = Math.ceil((ahJetzt + 1) / absFeuchte(INNEN_TEMP, 100) * 100 / 5) * 5;
+  add('Lüften lohnt jetzt, wenn innen ');
+  add(schwelle >= 100 ? 'nie – außen zu feucht' : 'über ' + schwelle + ' % Luftfeuchte', true);
+  if (schwelle < 100) add(` (bei ${INNEN_TEMP} °C)`);
+  if (best) {
+    const wann = best.i === i0 ? 'jetzt' : (best.ymd === w.ymd ? 'heute ' : 'morgen ') + best.h + '–' + (best.h + 1) + ' Uhr';
+    add(' · am besten '); add(wann + ' (' + fmt1.format(best.t) + ' °C)', true);
+  }
+  add(` · außen ${fmt1.format(c.temperature_2m)} °C / ${Math.round(c.relative_humidity_2m)} %`);
+}
+let lastFetch = null, fetchError = null, lock = null;
+
+function wien(d) {
+  const p = {};
+  new Intl.DateTimeFormat('en-GB', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' })
+    .formatToParts(d).forEach(x => p[x.type] = x.value);
+  return { ymd: `${p.year}-${p.month}-${p.day}`, y: +p.year, mo: +p.month, d: +p.day, h: +p.hour, mi: +p.minute,
+    hm: `${p.hour}:${p.minute}` };
+}
+function dayLabel(ymd) {
+  const d = new Date(ymd + 'T12:00:00Z');
+  return `${WD[d.getUTCDay()]} ${ymd.slice(8, 10)}.${ymd.slice(5, 7)}.`;
+}
+
+// Viertelstundenpreise aus preise.json (täglich von GitHub Actions geholt)
+async function holeViertel() {
+  const r = await fetch('preise.json?t=' + Date.now(), { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  return j.unix_seconds.map((t, i) => ({ start: t * 1000, end: t * 1000 + 900e3, p: j.price[i] }));
+}
+// Ersatz: Stundenpreise von aWATTar
+async function holeStunden() {
+  const now = Date.now();
+  const r = await fetch(`https://api.awattar.at/v1/marketdata?start=${now - 36 * 3600e3}&end=${now + 60 * 3600e3}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return (await r.json()).data.map(x => ({ start: x.start_timestamp, end: x.end_timestamp, p: x.marketprice }));
+}
+function setzeStufen(arr, wert, feld) {     // billigstes / teuerstes Drittel des Tages
+  arr.forEach(x => {
+    const cheaper = arr.filter(y => y[wert] < x[wert]).length, dearer = arr.filter(y => y[wert] > x[wert]).length;
+    x[feld] = cheaper < arr.length / 3 ? 'günstig' : dearer < arr.length / 3 ? 'teuer' : 'mittel';
+  });
+}
+async function load() {
+  try {
+    const now = Date.now(), tage = [wien(new Date(now)).ymd, wien(new Date(now + 24 * 3600e3)).ymd];
+    const mitTag = l => l.map(x => ({ ...x, w: wien(new Date(x.start)) })).filter(x => tage.includes(x.w.ymd));
+    let roh = [], fehler = null;
+    try { roh = mitTag(await holeViertel()); } catch (e) { fehler = e; }
+    const fehlt = tage.filter(t => !roh.some(x => x.w.ymd === t));
+    if (fehlt.length) {
+      try { roh = roh.concat(mitTag(await holeStunden()).filter(x => fehlt.includes(x.w.ymd)).map(x => ({ ...x, grob: true }))); }
+      catch (e) { fehler = fehler || e; }
+    }
+    if (!roh.some(x => x.w.ymd === tage[0])) throw fehler || new Error('keine Preise für heute');
+    const list = roh.map(x => {
+      const w = x.w, boerse = x.p / 10 * 1.2;                       // €/MWh netto -> ct/kWh brutto
+      const sommer = w.mo >= 4 && w.mo <= 9 && w.h >= 10 && w.h < 16;
+      return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm, grob: !!x.grob, boerse,
+        gesamt: boerse + AUFSCHLAG + (sommer ? NETZ_SOMMER : NETZ) };
+    }).sort((a, b) => a.start - b.start);
+    tage.forEach(t => {
+      const arr = list.filter(x => x.ymd === t);
+      setzeStufen(arr, 'gesamt', 'stufe');
+      // Stundenmittel: nur für den Ton, damit er nicht jede Viertelstunde kommt
+      const std = {};
+      arr.forEach(x => { const k = Math.floor(x.start / 3600e3); (std[k] = std[k] || { sl: [] }).sl.push(x); });
+      const ss = Object.values(std);
+      ss.forEach(o => { o.m = o.sl.reduce((a, x) => a + x.gesamt, 0) / o.sl.length; });
+      setzeStufen(ss, 'm', 'st');
+      ss.forEach(o => o.sl.forEach(x => { x.stdStufe = o.st; }));
+    });
+    hours = list;
+    lastFetch = new Date();
+    fetchError = null;
+  } catch (e) {
+    fetchError = e.message || String(e);
+  }
+  render();
+}
+
+function renderDay(i, ymd, nowTs) {
+  const bars = document.getElementById('bars' + i), ticks = document.getElementById('ticks' + i);
+  const h2 = document.getElementById('h' + i);
+  const arr = hours.filter(x => x.ymd === ymd).sort((a, b) => a.start - b.start);
+  h2.textContent = (i === 0 ? 'Heute · ' : 'Morgen · ') + dayLabel(ymd);
+  bars.replaceChildren(); ticks.replaceChildren();
+  if (!arr.length) {
+    const p = document.createElement('div'); p.className = 'empty';
+    p.textContent = i === 1 ? 'Preise für morgen kommen ca. 13–14 Uhr' : 'Keine Preise';
+    bars.appendChild(p); return;
+  }
+  const max = Math.max(...hours.map(x => x.gesamt));
+  arr.forEach(x => {
+    const b = document.createElement('div');
+    b.className = 'bar' + (nowTs >= x.start && nowTs < x.end ? ' now' : '');
+    b.style.height = (x.gesamt / max * 100) + '%';
+    b.style.background = COLORS[x.stufe];
+    b.title = `${x.hm} · ${fmt1.format(x.gesamt)} ct`;
+    bars.appendChild(b);
+  });
+  arr.forEach(x => {
+    const s = document.createElement('span');
+    s.textContent = x.h % 6 === 0 && x.hm.endsWith(':00') ? String(x.h) : '';
+    ticks.appendChild(s);
+  });
+}
+
+function render() {
+  const nowTs = Date.now(), w = wien(new Date(nowTs));
+  document.getElementById('clock').textContent = w.hm;
+  const nacht = NACHT_VON > NACHT_BIS ? (w.h >= NACHT_VON || w.h < NACHT_BIS) : (w.h >= NACHT_VON && w.h < NACHT_BIS);
+  document.body.classList.toggle('night', nacht && nowTs > wachBis);
+  const tomorrow = wien(new Date(nowTs + 24 * 3600e3)).ymd;
+  const cur = hours.find(x => nowTs >= x.start && nowTs < x.end);
+  const priceEl = document.getElementById('price'), badge = document.getElementById('badge'), info = document.getElementById('info');
+  if (cur) {
+    priceEl.textContent = fmt1.format(cur.gesamt);
+    priceEl.style.color = COLORS[cur.stufe];
+    badge.hidden = false; badge.textContent = cur.stufe; badge.style.background = COLORS[cur.stufe];
+    // nächste günstige Zeit (ab jetzt)
+    const next = hours.filter(x => x.start > cur.start && x.stufe === 'günstig').sort((a, b) => a.start - b.start)[0];
+    const today = hours.filter(x => x.ymd === w.ymd);
+    const min = today.reduce((a, b) => (b.gesamt < a.gesamt ? b : a), today[0]);
+    const maxH = today.reduce((a, b) => (b.gesamt > a.gesamt ? b : a), today[0]);
+    info.replaceChildren();
+    const add = (t, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = t; info.appendChild(e); };
+    add('Börse brutto '); add(fmt1.format(cur.boerse) + ' ct', true);
+    if (cur.stufe !== 'günstig' && next) { add(' · wieder günstig ab '); add((next.ymd === w.ymd ? '' : 'morgen ') + next.hm, true); }
+    if (min && maxH) { add(' · heute am billigsten '); add(min.hm + ' (' + fmt1.format(min.gesamt) + ')', true);
+      add(', am teuersten '); add(maxH.hm + ' (' + fmt1.format(maxH.gesamt) + ')', true); }
+  } else {
+    priceEl.textContent = '--,-'; priceEl.style.color = ''; badge.hidden = true;
+    info.textContent = fetchError ? '' : 'Lade Preise …';
+  }
+  if (fetchError) { const e = document.createElement('span'); e.className = 'err'; e.textContent = ' Fehler beim Laden: ' + fetchError + ' – neuer Versuch in 5 Min.'; info.appendChild(e); }
+  renderDay(0, w.ymd, nowTs);
+  renderDay(1, tomorrow, nowTs);
+  renderLueften(w);
+  document.getElementById('stand').textContent = (lastFetch ? 'Stand ' + wien(lastFetch).hm : '')
+    + (audio && audio.state === 'running' ? ' · Ton an' : ' · Ton: einmal antippen')
+    + (lock && !lock.released ? ' · Bildschirm bleibt an' : '');
+  document.getElementById('quelle').textContent = cur && cur.grob ? 'Ersatzquelle aWATTar: nur Stundenpreise.'
+    : 'Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0. Wetter: Open-Meteo.com.';
+  // Ton bei Wechsel der Stufe (Stundenmittel)
+  if (cur) {
+    if (letzteStufe && cur.stdStufe !== letzteStufe && !nacht
+        && ((cur.stdStufe === 'günstig' && TON_GUENSTIG) || (cur.stdStufe === 'teuer' && TON_TEUER))) ton(TON_FUER[cur.stdStufe]);
+    letzteStufe = cur.stdStufe;
+  }
+}
+
+// Bildschirm wach halten (wo unterstützt) und Vollbild per Antippen
+async function keepAwake() { try { if ('wakeLock' in navigator) lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); load(); loadWetter(); } });
+document.body.addEventListener('click', () => { keepAwake(); tonFreigeben(); wachBis = Date.now() + WACH_SEKUNDEN * 1000; render(); setTimeout(render, WACH_SEKUNDEN * 1000 + 100); if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); });
+
+load(); loadWetter(); keepAwake();
+setInterval(loadWetter, 30 * 60e3);              // Wetter alle 30 Min.
+setInterval(render, 30e3);                       // Uhr, "jetzt" & Nachtmodus aktualisieren
+setInterval(load, 15 * 60e3);                    // Preise alle 15 Min. neu laden
+setInterval(() => { if (fetchError) load(); }, 5 * 60e3);
+</script>
+</body>
+</html>

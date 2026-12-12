@@ -1,0 +1,36 @@
+name: Preise holen und Seite veröffentlichen
+on:
+  schedule:
+    # UTC; nachmittags mehrmals, weil die Preise für morgen unterschiedlich früh kommen
+    - cron: "17 12-17 * * *"
+    - cron: "47 22,23 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  seite:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 preise.py
+      - name: Preise speichern, wenn neu
+        run: |
+          git add preise.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Preise aktualisiert"
+          git push
+      - run: mkdir _site && cp index.html preise.json manifest.webmanifest icon.svg _site/
+      - uses: actions/upload-pages-artifact@v3
+      - id: deploy
+        uses: actions/deploy-pages@v4
