@@ -87,7 +87,7 @@ let wachBis = 0;
 const TON_GUENSTIG = true;      // aufsteigende Melodie, wenn eine günstige Phase beginnt
 const TON_TEUER = true;         // absteigende Melodie, wenn eine teure Phase beginnt
 const ERINNERN_STUNDEN = 1;     // solange es günstig/teuer bleibt: alle … Stunden kurz erinnern (0 = nie)
-const TON_LUEFTEN = true;       // einmal am Tag zur besten Stunde, nur wenn Lüften dann trocknet
+const TON_LUEFTEN = true;       // zur besten Stunde je Tagesabschnitt (LUEFT_TEILE), nur wenn Lüften dann trocknet
 const TON_LAUTSTAERKE = 0.3;    // 0 … 1
 const TON_TEMPO = 0.22;         // Sekunden je Schlag (kleiner = schneller)
 let audio = null, tonStand = null;
@@ -126,11 +126,11 @@ const TON_FUER = {
   'lüften': [[784, 1], [659, 3], [784, 1], [659, 4]],
 };
 // Welcher Ton ist jetzt dran? Merkt sich in stand, was schon gespielt wurde.
-function tonFaellig(stand, stufe, w, nacht, best) {     // best: beste Lüftungsstunde heute oder null
+function tonFaellig(stand, stufe, w, nacht, best) {     // best: beste Lüftungsstunde im laufenden Tagesabschnitt oder null
   const tag = h => Math.floor(Date.parse(w.ymd + 'T00:00Z') / 3600e3) + h, std = tag(w.h), faellig = [];
   // Lüften: 2 Minuten nach der vollen Stunde, damit es nicht mit dem Preiston zusammenfällt
   const lueftJetzt = !!best && w.h * 60 + w.mi >= best.h * 60 + 2;
-  if (!stand) return { stand: { stufe, seit: std, std, lueftTag: lueftJetzt ? w.ymd : '', wetterDa: !!best }, faellig };   // beim Öffnen still
+  if (!stand) return { stand: { stufe, seit: std, std, lueftTeil: lueftJetzt ? best.teil : '', wetterDa: !!best }, faellig };   // beim Öffnen still
   const neu = { ...stand };
   if (stufe !== stand.stufe) {
     neu.stufe = stufe; neu.seit = std;
@@ -139,8 +139,8 @@ function tonFaellig(stand, stufe, w, nacht, best) {     // best: beste Lüftungs
   neu.std = std;
   const erlaubt = faellig.filter(x => x.startsWith('günstig') ? TON_GUENSTIG : TON_TEUER);
   if (best) {
-    if (lueftJetzt && stand.lueftTag !== w.ymd) {
-      neu.lueftTag = w.ymd;
+    if (lueftJetzt && stand.lueftTeil !== best.teil) {
+      neu.lueftTeil = best.teil;
       if (stand.wetterDa && TON_LUEFTEN && best.trocknet) { erlaubt.push('lüften'); neu.lueftenBis = Date.now() + 15 * 60e3; }
     }
     neu.wetterDa = true;
@@ -164,7 +164,7 @@ let hours = [];      // Viertelstunden: {start, end, ymd, h, hm, boerse, gesamt,
 // ---- Lüften (Wetter Linz, Open-Meteo) ----
 const INNEN_TEMP = 23;          // °C innen (Heizung)
 const INNEN_RF = 55;            // % innen, nur für die Wahl der "besten" Stunde
-const LUEFT_VON = 7, LUEFT_BIS = 22;   // nur Empfehlungen zwischen 7 und 22 Uhr
+const LUEFT_TEILE = [[7, 12], [12, 17], [17, 22]];   // Tagesabschnitte (Uhr), je eine beste Stunde
 let wetter = null;
 // absolute Feuchte in g/m³ aus Temperatur (°C) und relativer Feuchte (%)
 function absFeuchte(t, rf) { return 6.112 * Math.exp(17.67 * t / (t + 243.5)) * rf * 2.1674 / (273.15 + t); }
@@ -178,13 +178,15 @@ async function loadWetter() {
   } catch (e) { wetter = wetter || { fehler: e.message || String(e) }; }
   render();
 }
-function besteLueftung(ymd) {
-  if (!wetter || !wetter.hourly) return null;
+// beste Stunde im Abschnitt, in dem die Stunde h liegt
+function besteLueftung(ymd, stunde) {
+  const abschnitt = LUEFT_TEILE.find(([von, bis]) => stunde >= von && stunde < bis);
+  if (!abschnitt || !wetter || !wetter.hourly) return null;
   const innen = absFeuchte(INNEN_TEMP, INNEN_RF), H = wetter.hourly, kand = [];
   H.time.forEach((zeit, i) => {
     const h = +zeit.slice(11, 13), t = H.temperature_2m[i], rf = H.relative_humidity_2m[i];
-    if (zeit.slice(0, 10) !== ymd || h < LUEFT_VON || h >= LUEFT_BIS || t == null || rf == null || (H.precipitation_probability[i] ?? 0) > 60) return;
-    kand.push({ h, ymd, t, ah: absFeuchte(t, rf) });
+    if (zeit.slice(0, 10) !== ymd || h < abschnitt[0] || h >= abschnitt[1] || t == null || rf == null || (H.precipitation_probability[i] ?? 0) > 60) return;
+    kand.push({ h, ymd, teil: ymd + '/' + abschnitt[0], t, ah: absFeuchte(t, rf) });
   });
   if (!kand.length) return null;
   // trocknet, wenn außen deutlich weniger Wasser in der Luft ist; davon die wärmste Stunde (weniger Wärmeverlust)
@@ -197,9 +199,10 @@ function renderLueften(w) {
   if (!wetter) return;
   const add = (t, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = t; el.appendChild(e); };
   if (!wetter.hourly) { add('Lüften: Wetter nicht verfügbar'); return; }
-  // die beste Stunde von heute, und wenn sie vorbei ist, die von morgen
-  let best = besteLueftung(w.ymd);
-  if (!best || best.h < w.h) best = besteLueftung(wien(new Date(Date.now() + 24 * 3600e3)).ymd);
+  // die besten Stunden von heute, und wenn alle vorbei sind, die von morgen
+  const zeiten = (ymd, ab) => LUEFT_TEILE.map(([von]) => besteLueftung(ymd, von)).filter(b => b && b.trocknet && b.h >= ab);
+  let wann = 'heute', gut = zeiten(w.ymd, w.h);
+  if (!gut.length) { wann = 'morgen'; gut = zeiten(wien(new Date(Date.now() + 24 * 3600e3)).ymd, 0); }
   const c = wetter.current, ahJetzt = absFeuchte(c.temperature_2m, c.relative_humidity_2m);
   // ab welcher Luftfeuchte innen (bei INNEN_TEMP) trocknet Lüften jetzt? (1 g/m³ Abstand)
   const schwelle = Math.ceil((ahJetzt + 1) / absFeuchte(INNEN_TEMP, 100) * 100 / 5) * 5;
@@ -207,9 +210,10 @@ function renderLueften(w) {
   add('Lüften lohnt jetzt, wenn innen ');
   add(schwelle >= 100 ? 'nie – außen zu feucht' : 'über ' + schwelle + ' % Luftfeuchte', true);
   if (schwelle < 100) add(` (bei ${INNEN_TEMP} °C)`);
-  if (best) {
-    const wann = best.ymd === w.ymd && best.h === w.h ? 'jetzt' : (best.ymd === w.ymd ? 'heute ' : 'morgen ') + best.h + '–' + (best.h + 1) + ' Uhr';
-    add(' · am besten '); add(wann + ' (' + fmt1.format(best.t) + ' °C)', true);
+  if (gut.length) {
+    const jetzt = wann === 'heute' && gut[0].h === w.h, n = gut.slice(jetzt ? 1 : 0).map(b => b.h);
+    const spaeter = n.length ? `${wann} ${n.join(', ').replace(/, (\d+)$/, ' und $1')} Uhr` : '';
+    add(' · am besten '); add([jetzt && 'jetzt', spaeter].filter(Boolean).join(', dann '), true);
   }
   add(` · außen ${fmt1.format(c.temperature_2m)} °C / ${Math.round(c.relative_humidity_2m)} %`);
 }
@@ -351,7 +355,7 @@ function render() {
     : 'Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0. Wetter: Open-Meteo.com.';
   // Töne: Wechsel der Stufe (Stundenmittel), stündliche Erinnerung, Lüften
   if (cur) {
-    const r = tonFaellig(tonStand, cur.stdStufe, w, nacht, besteLueftung(w.ymd));
+    const r = tonFaellig(tonStand, cur.stdStufe, w, nacht, besteLueftung(w.ymd, w.h));
     tonStand = r.stand;
     r.faellig.forEach(x => ton(TON_FUER[x]));
     if (r.faellig.includes('lüften')) renderLueften(w);
