@@ -38,9 +38,7 @@
   .empty { color: var(--muted); font-size: 3.4vmin; margin: auto; }
   .foot { font-size: 2.4vmin; color: var(--muted); display: flex; justify-content: space-between; gap: 2vmin; flex-wrap: wrap; }
   .err { color: var(--bad); }
-  .tontest button { font: inherit; font-size: max(2.6vmin, 13px); color: var(--fg); background: #222; border: 1px solid #555;
-    border-radius: .6em; padding: .5em 1em; margin-left: .4em; cursor: pointer; }
-  .tontest button:active { background: #444; }
+  #quellenKnopf { font: inherit; color: inherit; background: none; border: 0; padding: .4em .4em .4em 0; text-decoration: underline; cursor: pointer; }
   /* Nachtmodus: fast schwarz, nur noch schwach lesbar */
   body { transition: filter 1.5s ease; }
   body.night { filter: brightness(.15); }
@@ -64,11 +62,9 @@
     <div class="day"><h2 id="h1">Morgen</h2><div class="bars" id="bars1"></div><div class="ticks" id="ticks1"></div></div>
   </div>
   <div class="foot">
-    <span><span id="quelle"></span> Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span>
-    <span class="tontest">Ton testen:
-      <button type="button" data-ton="günstig">günstig</button>
-      <button type="button" data-ton="teuer">teuer</button>
-      <button type="button" data-ton="lüften">lüften</button></span>
+    <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button> <span id="ersatz"></span>
+      <span id="quellen" hidden>Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
+      Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
 
@@ -147,14 +143,11 @@ function tonFaellig(stand, stufe, w, nacht, best) {     // best: beste Lüftungs
   }
   return { stand: neu, faellig: nacht ? [] : erlaubt };
 }
-document.querySelectorAll('[data-ton]').forEach(b => b.addEventListener('click', async ev => {
-  ev.stopPropagation();                        // Testknopf soll nicht ins Vollbild schalten
-  tonFreigeben();
-  if (!audio) return;
-  await audio.resume();
-  ton(TON_FUER[b.dataset.ton]);
-  render();
-}));
+document.getElementById('quellenKnopf').addEventListener('click', ev => {
+  ev.stopPropagation();                        // soll nicht ins Vollbild schalten
+  const q = document.getElementById('quellen');
+  q.hidden = !q.hidden; ev.currentTarget.setAttribute('aria-expanded', String(!q.hidden));
+});
 
 const fmt1 = new Intl.NumberFormat('de-AT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const COLORS = { 'günstig': 'var(--ok)', 'mittel': 'var(--mid)', 'teuer': 'var(--bad)' };
@@ -351,8 +344,7 @@ function render() {
   document.getElementById('stand').textContent = (lastFetch ? 'Stand ' + wien(lastFetch).hm : '')
     + (audio && audio.state === 'running' ? ' · Ton an' : ' · Ton: einmal antippen')
     + (lock && !lock.released ? ' · Bildschirm bleibt an' : '');
-  document.getElementById('quelle').textContent = cur && cur.grob ? 'Ersatzquelle aWATTar: nur Stundenpreise.'
-    : 'Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0. Wetter: Open-Meteo.com.';
+  document.getElementById('ersatz').textContent = cur && cur.grob ? 'Ersatzquelle: nur Stundenpreise' : '';
   // Töne: Wechsel der Stufe (Stundenmittel), stündliche Erinnerung, Lüften
   if (cur) {
     const r = tonFaellig(tonStand, cur.stdStufe, w, nacht, besteLueftung(w.ymd, w.h));
