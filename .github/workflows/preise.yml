@@ -2,13 +2,15 @@ name: Preise holen und Seite veröffentlichen
 on:
   schedule:
     # UTC; nachmittags mehrmals, weil die Preise für morgen unterschiedlich früh kommen
-    - cron: "17 12-17 * * *"
+    # GitHub lässt geplante Läufe oft ausfallen, deshalb dicht gestaffelt
+    - cron: "7,37 11-21 * * *"
     - cron: "47 22,23 * * *"
   push:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write
   pages: write
   id-token: write
 concurrency:
@@ -30,7 +32,16 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Preise aktualisiert"
           git push
-      - run: mkdir _site && cp index.html preise.json manifest.webmanifest icon.svg _site/
-      - uses: actions/upload-pages-artifact@v3
-      - id: deploy
+          # Pages verwirft eine zweite Veröffentlichung derselben Version: neu gebaut wird im Lauf auf dem neuen Stand
+          gh workflow run preise.yml --ref main
+          echo "neu=1" >> "$GITHUB_OUTPUT"
+        id: speichern
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.speichern.outputs.neu != '1'
+        run: mkdir _site && cp index.html preise.json manifest.webmanifest icon.svg _site/
+      - if: steps.speichern.outputs.neu != '1'
+        uses: actions/upload-pages-artifact@v3
+      - if: steps.speichern.outputs.neu != '1'
+        id: deploy
         uses: actions/deploy-pages@v4
