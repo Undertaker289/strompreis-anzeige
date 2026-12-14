@@ -23,8 +23,21 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 preise.py
+      # Ein nachgestarteter Lauf bekommt manchmal noch den alten Stand von main: dann neu anstoßen
+      - id: stand
+        run: |
+          aktuell=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$aktuell" != "$GITHUB_SHA" ]; then
+            sleep 20
+            gh workflow run preise.yml --ref main
+            echo "alt=1" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.stand.outputs.alt != '1'
+        run: python3 preise.py
       - name: Preise speichern, wenn neu
+        if: steps.stand.outputs.alt != '1'
         run: |
           git add preise.json
           git diff --cached --quiet && exit 0
@@ -32,16 +45,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Preise aktualisiert"
           git push
+          sleep 20
           # Pages verwirft eine zweite Veröffentlichung derselben Version: neu gebaut wird im Lauf auf dem neuen Stand
           gh workflow run preise.yml --ref main
           echo "neu=1" >> "$GITHUB_OUTPUT"
         id: speichern
         env:
           GH_TOKEN: ${{ github.token }}
-      - if: steps.speichern.outputs.neu != '1'
+      - if: steps.stand.outputs.alt != '1' && steps.speichern.outputs.neu != '1'
         run: mkdir _site && cp index.html preise.json manifest.webmanifest icon.svg _site/
-      - if: steps.speichern.outputs.neu != '1'
+      - if: steps.stand.outputs.alt != '1' && steps.speichern.outputs.neu != '1'
         uses: actions/upload-pages-artifact@v3
-      - if: steps.speichern.outputs.neu != '1'
+      - if: steps.stand.outputs.alt != '1' && steps.speichern.outputs.neu != '1'
         id: deploy
         uses: actions/deploy-pages@v4
