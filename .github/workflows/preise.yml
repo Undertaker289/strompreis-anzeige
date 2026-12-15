@@ -1,10 +1,11 @@
 name: Preise holen und Seite veröffentlichen
 on:
   schedule:
-    # UTC; nachmittags mehrmals, weil die Preise für morgen unterschiedlich früh kommen
-    # GitHub lässt geplante Läufe oft ausfallen, deshalb dicht gestaffelt
-    - cron: "7,37 11-21 * * *"
-    - cron: "47 22,23 * * *"
+    # Hauptsächlich stößt der Cloudflare-Worker "strom-anstoss" den Lauf an (anstoss/worker.js),
+    # nachmittags alle 30 Minuten, bis die Preise für morgen da sind. GitHub lässt geplante Läufe oft aus,
+    # die Zeiten hier sind nur Reserve (UTC).
+    - cron: "37 13,17 * * *"
+    - cron: "47 22 * * *"
   push:
     branches: [main]
   workflow_dispatch:
