@@ -63,7 +63,7 @@
   </div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button> <span id="ersatz"></span>
-      <span id="quellen" hidden>Preise: energy-charts.info, Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
+      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: energy-charts.info, aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -225,19 +225,29 @@ function dayLabel(ymd) {
   return `${WD[d.getUTCDay()]} ${ymd.slice(8, 10)}.${ymd.slice(5, 7)}.`;
 }
 
-// Viertelstundenpreise aus preise.json (täglich von GitHub Actions geholt)
-async function holeViertel() {
-  const r = await fetch('preise.json?t=' + Date.now(), { cache: 'no-store' });
+async function holeJson(url) {
+  const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(20e3) });
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  const j = await r.json();
+  return r.json();
+}
+// Hauptquelle: Viertelstundenpreise AT direkt von SMARD.de (eine Datei je Woche, index nennt die Wochenanfänge)
+async function holeSmard() {
+  const basis = 'https://www.smard.de/app/chart_data/4170/AT/', now = Date.now();
+  const wochen = (await holeJson(basis + 'index_quarterhour.json')).timestamps;
+  const noetig = new Set([now, now + 24 * 3600e3].map(t => Math.max(...wochen.filter(w => w <= t))));
+  const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
+  return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
+}
+// 1. Ersatz: preise.json (von GitHub Actions bei energy-charts.info geholt)
+async function holeViertel() {
+  const j = await holeJson('preise.json?t=' + Date.now());
   return j.unix_seconds.map((t, i) => ({ start: t * 1000, end: t * 1000 + 900e3, p: j.price[i] }));
 }
-// Ersatz: Stundenpreise von aWATTar
+// 2. Ersatz: Stundenpreise von aWATTar
 async function holeStunden() {
   const now = Date.now();
-  const r = await fetch(`https://api.awattar.at/v1/marketdata?start=${now - 36 * 3600e3}&end=${now + 60 * 3600e3}`, { cache: 'no-store' });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return (await r.json()).data.map(x => ({ start: x.start_timestamp, end: x.end_timestamp, p: x.marketprice }));
+  const j = await holeJson(`https://api.awattar.at/v1/marketdata?start=${now - 36 * 3600e3}&end=${now + 60 * 3600e3}`);
+  return j.data.map(x => ({ start: x.start_timestamp, end: x.end_timestamp, p: x.marketprice, grob: true }));
 }
 function setzeStufen(arr, wert, feld) {     // billigstes / teuerstes Drittel des Tages
   arr.forEach(x => {
@@ -249,12 +259,18 @@ async function load() {
   try {
     const now = Date.now(), tage = [wien(new Date(now)).ymd, wien(new Date(now + 24 * 3600e3)).ymd];
     const mitTag = l => l.map(x => ({ ...x, w: wien(new Date(x.start)) })).filter(x => tage.includes(x.w.ymd));
+    // jede Quelle füllt nur die Tage auf, die der vorigen fehlen (mindestens 23 volle Stunden)
     let roh = [], fehler = null;
-    try { roh = mitTag(await holeViertel()); } catch (e) { fehler = e; }
-    const fehlt = tage.filter(t => !roh.some(x => x.w.ymd === t));
-    if (fehlt.length) {
-      try { roh = roh.concat(mitTag(await holeStunden()).filter(x => fehlt.includes(x.w.ymd)).map(x => ({ ...x, grob: true }))); }
-      catch (e) { fehler = fehler || e; }
+    for (const hole of [holeSmard, holeViertel, holeStunden]) {
+      const fehlt = tage.filter(t => !roh.some(x => x.w.ymd === t));
+      if (!fehlt.length) break;
+      try {
+        const neu = mitTag(await hole());
+        fehlt.forEach(t => {
+          const tag = neu.filter(x => x.w.ymd === t);
+          if (tag.reduce((a, x) => a + x.end - x.start, 0) >= 23 * 3600e3) roh = roh.concat(tag);
+        });
+      } catch (e) { fehler = fehler || e; }
     }
     if (!roh.some(x => x.w.ymd === tage[0])) throw fehler || new Error('keine Preise für heute');
     const list = roh.map(x => {
