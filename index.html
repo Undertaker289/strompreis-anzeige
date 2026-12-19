@@ -63,7 +63,7 @@
   </div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button> <span id="ersatz"></span>
-      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: energy-charts.info, aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
+      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -238,12 +238,7 @@ async function holeSmard() {
   const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
   return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
 }
-// 1. Ersatz: preise.json (von GitHub Actions bei energy-charts.info geholt)
-async function holeViertel() {
-  const j = await holeJson('preise.json?t=' + Date.now());
-  return j.unix_seconds.map((t, i) => ({ start: t * 1000, end: t * 1000 + 900e3, p: j.price[i] }));
-}
-// 2. Ersatz: Stundenpreise von aWATTar
+// Ersatz: Stundenpreise von aWATTar
 async function holeStunden() {
   const now = Date.now();
   const j = await holeJson(`https://api.awattar.at/v1/marketdata?start=${now - 36 * 3600e3}&end=${now + 60 * 3600e3}`);
@@ -261,7 +256,7 @@ async function load() {
     const mitTag = l => l.map(x => ({ ...x, w: wien(new Date(x.start)) })).filter(x => tage.includes(x.w.ymd));
     // jede Quelle füllt nur die Tage auf, die der vorigen fehlen (mindestens 23 volle Stunden)
     let roh = [], fehler = null;
-    for (const hole of [holeSmard, holeViertel, holeStunden]) {
+    for (const hole of [holeSmard, holeStunden]) {
       const fehlt = tage.filter(t => !roh.some(x => x.w.ymd === t));
       if (!fehlt.length) break;
       try {
