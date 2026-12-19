@@ -62,8 +62,8 @@
     <div class="day"><h2 id="h1">Morgen</h2><div class="bars" id="bars1"></div><div class="ticks" id="ticks1"></div></div>
   </div>
   <div class="foot">
-    <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button> <span id="ersatz"></span>
-      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; Ersatz: aWATTar. Wetter: Open-Meteo.com, CC BY 4.0.
+    <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button>
+      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet. Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -230,19 +230,13 @@ async function holeJson(url) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
-// Hauptquelle: Viertelstundenpreise AT direkt von SMARD.de (eine Datei je Woche, index nennt die Wochenanfänge)
+// Viertelstundenpreise AT direkt von SMARD.de (eine Datei je Woche, index nennt die Wochenanfänge)
 async function holeSmard() {
   const basis = 'https://www.smard.de/app/chart_data/4170/AT/', now = Date.now();
   const wochen = (await holeJson(basis + 'index_quarterhour.json')).timestamps;
   const noetig = new Set([now, now + 24 * 3600e3].map(t => Math.max(...wochen.filter(w => w <= t))));
   const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
   return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
-}
-// Ersatz: Stundenpreise von aWATTar
-async function holeStunden() {
-  const now = Date.now();
-  const j = await holeJson(`https://api.awattar.at/v1/marketdata?start=${now - 36 * 3600e3}&end=${now + 60 * 3600e3}`);
-  return j.data.map(x => ({ start: x.start_timestamp, end: x.end_timestamp, p: x.marketprice, grob: true }));
 }
 function setzeStufen(arr, wert, feld) {     // billigstes / teuerstes Drittel des Tages
   arr.forEach(x => {
@@ -253,25 +247,14 @@ function setzeStufen(arr, wert, feld) {     // billigstes / teuerstes Drittel de
 async function load() {
   try {
     const now = Date.now(), tage = [wien(new Date(now)).ymd, wien(new Date(now + 24 * 3600e3)).ymd];
-    const mitTag = l => l.map(x => ({ ...x, w: wien(new Date(x.start)) })).filter(x => tage.includes(x.w.ymd));
-    // jede Quelle füllt nur die Tage auf, die der vorigen fehlen (mindestens 23 volle Stunden)
-    let roh = [], fehler = null;
-    for (const hole of [holeSmard, holeStunden]) {
-      const fehlt = tage.filter(t => !roh.some(x => x.w.ymd === t));
-      if (!fehlt.length) break;
-      try {
-        const neu = mitTag(await hole());
-        fehlt.forEach(t => {
-          const tag = neu.filter(x => x.w.ymd === t);
-          if (tag.reduce((a, x) => a + x.end - x.start, 0) >= 23 * 3600e3) roh = roh.concat(tag);
-        });
-      } catch (e) { fehler = fehler || e; }
-    }
-    if (!roh.some(x => x.w.ymd === tage[0])) throw fehler || new Error('keine Preise für heute');
+    const alle = (await holeSmard()).map(x => ({ ...x, w: wien(new Date(x.start)) }));
+    // nur vollständige Tage (mindestens 23 Stunden, wegen der Zeitumstellung)
+    const roh = tage.flatMap(t => { const tag = alle.filter(x => x.w.ymd === t); return tag.length >= 92 ? tag : []; });
+    if (!roh.some(x => x.w.ymd === tage[0])) throw new Error('keine Preise für heute');
     const list = roh.map(x => {
       const w = x.w, boerse = x.p / 10 * 1.2;                       // €/MWh netto -> ct/kWh brutto
       const sommer = w.mo >= 4 && w.mo <= 9 && w.h >= 10 && w.h < 16;
-      return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm, grob: !!x.grob, boerse,
+      return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm, boerse,
         gesamt: boerse + AUFSCHLAG + (sommer ? NETZ_SOMMER : NETZ) };
     }).sort((a, b) => a.start - b.start);
     tage.forEach(t => {
@@ -355,7 +338,6 @@ function render() {
   document.getElementById('stand').textContent = (lastFetch ? 'Stand ' + wien(lastFetch).hm : '')
     + (audio && audio.state === 'running' ? ' · Ton an' : ' · Ton: einmal antippen')
     + (lock && !lock.released ? ' · Bildschirm bleibt an' : '');
-  document.getElementById('ersatz').textContent = cur && cur.grob ? 'Ersatzquelle: nur Stundenpreise' : '';
   // Töne: Wechsel der Stufe (Stundenmittel), stündliche Erinnerung, Lüften
   if (cur) {
     const r = tonFaellig(tonStand, cur.stdStufe, w, nacht, besteLueftung(w.ymd, w.h));
