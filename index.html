@@ -28,13 +28,19 @@
   .info b { color: var(--fg); font-weight: 600; }
   .days { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 3vmin; min-height: 0; }
   @media (orientation: portrait) { .days { grid-template-columns: 1fr; } }
-  .day { display: flex; flex-direction: column; min-height: 0; }
+  .day { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
   .day h2 { font-size: 3.6vmin; font-weight: 600; margin: 0 0 1vmin; color: var(--muted); }
-  .bars { flex: 1; display: flex; align-items: flex-end; gap: 1px; border-bottom: 1px solid var(--line); position: relative; min-height: 12vmin; }
+  .bars { flex: 1; display: flex; align-items: flex-end; gap: 1px; border-bottom: 1px solid var(--line); position: relative; min-height: 8vmin; }
   .bar { flex: 1 1 0; min-width: 0; border-radius: .2vmin .2vmin 0 0; position: relative; opacity: .85; }
   .bar.now { opacity: 1; outline: .5vmin solid var(--fg); outline-offset: .3vmin; z-index: 2; }
   .ticks { display: flex; font-size: 2.6vmin; color: var(--muted); margin-top: .6vmin; }
   .ticks span { flex: 1 1 0; min-width: 0; text-align: left; white-space: nowrap; }
+  .woche { display: flex; flex-direction: column; flex: none; }
+  .woche h2 { font-size: 3.2vmin; font-weight: 600; margin: 0 0 1vmin; color: var(--muted); }
+  .woche h2 b { color: var(--fg); }
+  .woche .bars { flex: none; height: 7vmin; min-height: 0; gap: 0; }
+  .woche .bar { border-radius: 0; }
+  .woche .ticks span { text-align: left; }
   .empty { color: var(--muted); font-size: 3.4vmin; margin: auto; }
   .foot { font-size: 2.4vmin; color: var(--muted); display: flex; justify-content: space-between; gap: 2vmin; flex-wrap: wrap; }
   .err { color: var(--bad); }
@@ -42,7 +48,7 @@
   /* Nachtmodus: fast schwarz, nur noch schwach lesbar */
   body { transition: filter 1.5s ease; }
   body.night { filter: brightness(.15); }
-  body.night .days, body.night .foot, body.night .info { visibility: hidden; }
+  body.night .days, body.night .woche, body.night .foot, body.night .info { visibility: hidden; }
 </style>
 </head>
 <body>
@@ -61,6 +67,7 @@
     <div class="day"><h2 id="h0">Heute</h2><div class="bars" id="bars0"></div><div class="ticks" id="ticks0"></div></div>
     <div class="day"><h2 id="h1">Morgen</h2><div class="bars" id="bars1"></div><div class="ticks" id="ticks1"></div></div>
   </div>
+  <div class="woche"><h2 id="hw">Letzte 7 Tage</h2><div class="bars" id="barsW"></div><div class="ticks" id="ticksW"></div></div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button>
       <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet. Wetter: Open-Meteo.com, CC BY 4.0.
@@ -152,7 +159,7 @@ document.getElementById('quellenKnopf').addEventListener('click', ev => {
 const fmt1 = new Intl.NumberFormat('de-AT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const COLORS = { 'günstig': 'var(--ok)', 'mittel': 'var(--mid)', 'teuer': 'var(--bad)' };
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-let hours = [];      // Viertelstunden: {start, end, ymd, h, hm, boerse, gesamt, stufe, stdStufe}
+let hours = [], woche = [];   // woche: Stundenmittel der letzten 7 Tage {start, ymd, h, gesamt}      // Viertelstunden: {start, end, ymd, h, hm, boerse, gesamt, stufe, stdStufe}
 
 // ---- Lüften (Wetter Linz, Open-Meteo) ----
 const INNEN_TEMP = 23;          // °C innen (Heizung)
@@ -234,9 +241,16 @@ async function holeJson(url) {
 async function holeSmard() {
   const basis = 'https://www.smard.de/app/chart_data/4170/AT/', now = Date.now();
   const wochen = (await holeJson(basis + 'index_quarterhour.json')).timestamps;
-  const noetig = new Set([now, now + 24 * 3600e3].map(t => Math.max(...wochen.filter(w => w <= t))));
-  const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
+  const von = Math.max(...wochen.filter(w => w <= now - 7 * 24 * 3600e3)), bis = now + 24 * 3600e3;
+  const noetig = wochen.filter(w => w >= von && w <= bis);
+  const dateien = await Promise.all(noetig.map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
   return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
+}
+function preisVon(x) {
+  const w = x.w, boerse = x.p / 10 * 1.2;                       // €/MWh netto -> ct/kWh brutto
+  const sommer = w.mo >= 4 && w.mo <= 9 && w.h >= 10 && w.h < 16;
+  return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm, boerse,
+    gesamt: boerse + AUFSCHLAG + (sommer ? NETZ_SOMMER : NETZ) };
 }
 function setzeStufen(arr, wert, feld) {     // billigstes / teuerstes Drittel des Tages
   arr.forEach(x => {
@@ -251,12 +265,13 @@ async function load() {
     // nur vollständige Tage (mindestens 23 Stunden, wegen der Zeitumstellung)
     const roh = tage.flatMap(t => { const tag = alle.filter(x => x.w.ymd === t); return tag.length >= 92 ? tag : []; });
     if (!roh.some(x => x.w.ymd === tage[0])) throw new Error('keine Preise für heute');
-    const list = roh.map(x => {
-      const w = x.w, boerse = x.p / 10 * 1.2;                       // €/MWh netto -> ct/kWh brutto
-      const sommer = w.mo >= 4 && w.mo <= 9 && w.h >= 10 && w.h < 16;
-      return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm, boerse,
-        gesamt: boerse + AUFSCHLAG + (sommer ? NETZ_SOMMER : NETZ) };
-    }).sort((a, b) => a.start - b.start);
+    const list = roh.map(preisVon).sort((a, b) => a.start - b.start);
+    // Verlauf: Stundenmittel der letzten 7 Tage bis jetzt
+    const std = {};
+    alle.filter(x => x.start >= now - 7 * 24 * 3600e3 && x.start <= now).map(preisVon)
+      .forEach(x => { const k = Math.floor(x.start / 3600e3); (std[k] = std[k] || { start: k * 3600e3, ymd: x.ymd, h: x.h, sl: [] }).sl.push(x.gesamt); });
+    woche = Object.values(std).map(o => ({ ...o, gesamt: o.sl.reduce((a, b) => a + b, 0) / o.sl.length })).sort((a, b) => a.start - b.start);
+    setzeStufen(woche, 'gesamt', 'stufe');
     tage.forEach(t => {
       const arr = list.filter(x => x.ymd === t);
       setzeStufen(arr, 'gesamt', 'stufe');
@@ -304,6 +319,31 @@ function renderDay(i, ymd, nowTs) {
   });
 }
 
+// Verlauf der letzten 7 Tage (Stundenmittel), Farben nach Dritteln dieser 7 Tage
+function renderWoche(cur) {
+  const bars = document.getElementById('barsW'), ticks = document.getElementById('ticksW'), h2 = document.getElementById('hw');
+  bars.replaceChildren(); ticks.replaceChildren();
+  h2.replaceChildren('Letzte 7 Tage');
+  if (!woche.length) return;
+  const max = Math.max(...woche.map(x => x.gesamt)), schnitt = woche.reduce((a, x) => a + x.gesamt, 0) / woche.length;
+  if (cur) {
+    const teurer = woche.filter(x => x.gesamt > cur.gesamt).length / woche.length;
+    const b = document.createElement('b'); b.textContent = `jetzt billiger als ${Math.round(teurer * 100)} % der Stunden`;
+    h2.append(' · ', b, ` · Ø ${fmt1.format(schnitt)} ct`);
+  }
+  woche.forEach((x, i) => {
+    const b = document.createElement('div');
+    b.className = 'bar' + (i === woche.length - 1 ? ' now' : '');
+    b.style.height = (x.gesamt / max * 100) + '%';
+    b.style.background = COLORS[x.stufe];
+    b.title = `${dayLabel(x.ymd)} ${x.h} Uhr · ${fmt1.format(x.gesamt)} ct`;
+    bars.appendChild(b);
+    const s = document.createElement('span');
+    s.textContent = x.h === 0 ? WD[new Date(x.ymd + 'T12:00:00Z').getUTCDay()] : '';
+    ticks.appendChild(s);
+  });
+}
+
 function render() {
   const nowTs = Date.now(), w = wien(new Date(nowTs));
   document.getElementById('clock').textContent = w.hm;
@@ -334,6 +374,7 @@ function render() {
   if (fetchError) { const e = document.createElement('span'); e.className = 'err'; e.textContent = ' Fehler beim Laden: ' + fetchError + ' – neuer Versuch in 5 Min.'; info.appendChild(e); }
   renderDay(0, w.ymd, nowTs);
   renderDay(1, tomorrow, nowTs);
+  renderWoche(cur);
   renderLueften(w);
   document.getElementById('stand').textContent = (lastFetch ? 'Stand ' + wien(lastFetch).hm : '')
     + (audio && audio.state === 'running' ? ' · Ton an' : ' · Ton: einmal antippen')
