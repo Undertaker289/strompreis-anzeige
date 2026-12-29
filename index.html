@@ -18,6 +18,8 @@
   .price { font-size: 24vmin; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .unit { font-size: 6vmin; color: var(--muted); }
   .badge { font-size: 5vmin; font-weight: 600; padding: .3em .7em; border-radius: 1em; color: #111; }
+  .info { font-size: 3.6vmin; color: var(--muted); line-height: 1.5; }
+  .info b { color: var(--fg); font-weight: 600; }
   .days { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 3vmin; min-height: 0; }
   @media (orientation: portrait) { .days { grid-template-columns: 1fr; } }
   .day { display: flex; flex-direction: column; min-height: 0; }
@@ -39,13 +41,14 @@
     <div class="unit">ct/kWh</div>
     <div class="badge" id="badge" hidden></div>
   </div>
+  <div class="info" id="lueften"></div>
   <div class="days">
     <div class="day"><h2 id="h0">Heute</h2><div class="bars" id="bars0"></div><div class="ticks" id="ticks0"></div></div>
     <div class="day"><h2 id="h1">Morgen</h2><div class="bars" id="bars1"></div><div class="ticks" id="ticks1"></div></div>
   </div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button>
-      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet.
+      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet. Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -61,6 +64,62 @@ const fmt1 = new Intl.NumberFormat('de-AT', { minimumFractionDigits: 1, maximumF
 const COLORS = { 'günstig': 'var(--ok)', 'mittel': 'var(--mid)', 'teuer': 'var(--bad)' };
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 let hours = [], lastFetch = null, fetchError = null;   // hours: Viertelstunden {start, end, ymd, h, hm, gesamt, stufe}
+
+// ---- Lüften (Wetter Linz, Open-Meteo) ----
+const INNEN_TEMP = 23;          // °C innen (Heizung)
+const INNEN_RF = 55;            // % innen, nur für die Wahl der "besten" Stunde
+const LUEFT_TEILE = [[7, 12], [12, 17], [17, 22]];   // Tagesabschnitte (Uhr), je eine beste Stunde
+let wetter = null;
+// absolute Feuchte in g/m³ aus Temperatur (°C) und relativer Feuchte (%)
+function absFeuchte(t, rf) { return 6.112 * Math.exp(17.67 * t / (t + 243.5)) * rf * 2.1674 / (273.15 + t); }
+async function loadWetter() {
+  try {
+    const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=48.306&longitude=14.286'
+      + '&current=temperature_2m,relative_humidity_2m&hourly=temperature_2m,relative_humidity_2m,precipitation_probability'
+      + '&timezone=Europe%2FVienna&forecast_days=3', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    wetter = await r.json();
+  } catch (e) { wetter = wetter || { fehler: e.message || String(e) }; }
+  render();
+}
+// beste Stunde im Abschnitt, in dem die Stunde h liegt
+function besteLueftung(ymd, stunde) {
+  const abschnitt = LUEFT_TEILE.find(([von, bis]) => stunde >= von && stunde < bis);
+  if (!abschnitt || !wetter || !wetter.hourly) return null;
+  const innen = absFeuchte(INNEN_TEMP, INNEN_RF), H = wetter.hourly, kand = [];
+  H.time.forEach((zeit, i) => {
+    const h = +zeit.slice(11, 13), t = H.temperature_2m[i], rf = H.relative_humidity_2m[i];
+    if (zeit.slice(0, 10) !== ymd || h < abschnitt[0] || h >= abschnitt[1] || t == null || rf == null || (H.precipitation_probability[i] ?? 0) > 60) return;
+    kand.push({ h, ymd, teil: ymd + '/' + abschnitt[0], t, ah: absFeuchte(t, rf) });
+  });
+  if (!kand.length) return null;
+  // trocknet, wenn außen deutlich weniger Wasser in der Luft ist; davon die wärmste Stunde (weniger Wärmeverlust)
+  const trocken = kand.filter(k => k.ah < innen - 1);
+  return trocken.length ? { ...trocken.reduce((a, b) => (b.t > a.t ? b : a)), trocknet: true } : kand.reduce((a, b) => (b.ah < a.ah ? b : a));
+}
+function renderLueften(w) {
+  const el = document.getElementById('lueften');
+  el.replaceChildren();
+  if (!wetter) return;
+  const add = (t, bold) => { const e = document.createElement(bold ? 'b' : 'span'); e.textContent = t; el.appendChild(e); };
+  if (!wetter.hourly) { add('Lüften: Wetter nicht verfügbar'); return; }
+  // die besten Stunden von heute, und wenn alle vorbei sind, die von morgen
+  const zeiten = (ymd, ab) => LUEFT_TEILE.map(([von]) => besteLueftung(ymd, von)).filter(b => b && b.trocknet && b.h >= ab);
+  let wann = 'heute', gut = zeiten(w.ymd, w.h);
+  if (!gut.length) { wann = 'morgen'; gut = zeiten(wien(new Date(Date.now() + 24 * 3600e3)).ymd, 0); }
+  const c = wetter.current, ahJetzt = absFeuchte(c.temperature_2m, c.relative_humidity_2m);
+  // ab welcher Luftfeuchte innen (bei INNEN_TEMP) trocknet Lüften jetzt? (1 g/m³ Abstand)
+  const schwelle = Math.ceil((ahJetzt + 1) / absFeuchte(INNEN_TEMP, 100) * 100 / 5) * 5;
+  add('Lüften lohnt jetzt, wenn innen ');
+  add(schwelle >= 100 ? 'nie – außen zu feucht' : 'über ' + schwelle + ' % Luftfeuchte', true);
+  if (schwelle < 100) add(` (bei ${INNEN_TEMP} °C)`);
+  if (gut.length) {
+    const jetzt = wann === 'heute' && gut[0].h === w.h, n = gut.slice(jetzt ? 1 : 0).map(b => b.h);
+    const spaeter = n.length ? `${wann} ${n.join(', ').replace(/, (\d+)$/, ' und $1')} Uhr` : '';
+    add(' · am besten '); add([jetzt && 'jetzt', spaeter].filter(Boolean).join(', dann '), true);
+  }
+  add(` · außen ${fmt1.format(c.temperature_2m)} °C / ${Math.round(c.relative_humidity_2m)} %`);
+}
 
 function wien(d) {
   const p = {};
@@ -146,6 +205,7 @@ function render() {
   if (cur) { badge.textContent = cur.stufe; badge.style.background = COLORS[cur.stufe]; }
   renderDay(0, w.ymd, nowTs);
   renderDay(1, wien(new Date(nowTs + 24 * 3600e3)).ymd, nowTs);
+  renderLueften(w);
   const stand = document.getElementById('stand');
   stand.textContent = lastFetch ? 'Stand ' + wien(lastFetch).hm : 'Lade Preise …';
   stand.className = fetchError ? 'err' : '';
@@ -158,9 +218,10 @@ document.getElementById('quellenKnopf').addEventListener('click', ev => {
 });
 // Bildschirm wach halten (wo unterstützt)
 async function keepAwake() { try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); load(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); load(); loadWetter(); } });
 
-load(); keepAwake();
+load(); loadWetter(); keepAwake();
+setInterval(loadWetter, 30 * 60e3);              // Wetter alle 30 Min.
 setInterval(render, 30e3);                       // "jetzt" weiterschieben
 setInterval(load, 15 * 60e3);                    // Preise alle 15 Min. neu laden
 setInterval(() => { if (fetchError) load(); }, 5 * 60e3);
