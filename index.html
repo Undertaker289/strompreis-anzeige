@@ -26,7 +26,10 @@
   .day h2 { font-size: 3.6vmin; font-weight: 600; margin: 0 0 1vmin; color: var(--muted); }
   .bars { flex: 1; display: flex; align-items: flex-end; gap: 1px; border-bottom: 1px solid var(--line); min-height: 8vmin; }
   .bar { flex: 1 1 0; min-width: 0; border-radius: .2vmin .2vmin 0 0; opacity: .85; }
-  .bar.now { opacity: 1; outline: .5vmin solid var(--fg); outline-offset: .3vmin; }
+  .bar.vorbei { opacity: .3; }                   /* Vergangenes blass, jetzt = erster kräftiger Balken */
+  .bar.now { opacity: 1; position: relative; }
+  .bar.now::after { content: ''; position: absolute; left: 50%; bottom: -2.2vmin; transform: translateX(-50%);
+    border: 1.2vmin solid transparent; border-top: 0; border-bottom-color: var(--fg); }
   .ticks { display: flex; font-size: 2.6vmin; color: var(--muted); margin-top: .6vmin; }
   .ticks span { flex: 1 1 0; min-width: 0; white-space: nowrap; }
   .empty { color: var(--muted); font-size: 3.4vmin; margin: auto; }
@@ -114,15 +117,13 @@ function renderLueften(w) {
   const c = wetter.current, ahJetzt = absFeuchte(c.temperature_2m, c.relative_humidity_2m);
   // ab welcher Luftfeuchte innen (bei INNEN_TEMP) trocknet Lüften jetzt? (1 g/m³ Abstand)
   const schwelle = Math.ceil((ahJetzt + 1) / absFeuchte(INNEN_TEMP, 100) * 100 / 5) * 5;
-  add('Lüften lohnt jetzt, wenn innen ');
-  add(schwelle >= 100 ? 'nie – außen zu feucht' : 'über ' + schwelle + ' % Luftfeuchte', true);
-  if (schwelle < 100) add(` (bei ${INNEN_TEMP} °C)`);
+  add('Lüften ');
+  add(schwelle >= 100 ? 'nicht – außen zu feucht' : 'ab ' + schwelle + ' % innen', true);
   if (gut.length) {
     const jetzt = wann === 'heute' && gut[0].h === w.h, n = gut.slice(jetzt ? 1 : 0).map(b => b.h);
     const spaeter = n.length ? `${wann} ${n.join(', ').replace(/, (\d+)$/, ' und $1')} Uhr` : '';
     add(' · am besten '); add([jetzt && 'jetzt', spaeter].filter(Boolean).join(', dann '), true);
   }
-  add(` · außen ${fmt1.format(c.temperature_2m)} °C / ${Math.round(c.relative_humidity_2m)} %`);
 }
 
 function wien(d) {
@@ -195,7 +196,7 @@ function renderDay(i, ymd, nowTs) {
   const max = Math.max(...hours.map(x => x.gesamt));
   arr.forEach(x => {
     const b = document.createElement('div');
-    b.className = 'bar' + (nowTs >= x.start && nowTs < x.end ? ' now' : '');
+    b.className = 'bar' + (nowTs >= x.end ? ' vorbei' : nowTs >= x.start ? ' now' : '');
     b.style.height = (x.gesamt / max * 100) + '%';
     b.style.background = COLORS[x.stufe];
     b.title = `${x.hm} · ${fmt1.format(x.gesamt)} ct`;
