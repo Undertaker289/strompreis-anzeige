@@ -32,6 +32,10 @@
   .empty { color: var(--muted); font-size: 3.4vmin; margin: auto; }
   .foot { font-size: 2.4vmin; color: var(--muted); display: flex; justify-content: space-between; gap: 2vmin; flex-wrap: wrap; }
   .err { color: var(--bad); }
+  /* Nachtmodus 23–6 Uhr: fast schwarz, Antippen macht 1 Minute hell */
+  body { transition: filter 1.5s ease; }
+  body.night { filter: brightness(.15); }
+  body.night .days, body.night .foot, body.night .info { visibility: hidden; }
   #quellenKnopf { font: inherit; color: inherit; background: none; border: 0; padding: .4em .4em .4em 0; text-decoration: underline; cursor: pointer; }
 </style>
 </head>
@@ -125,7 +129,7 @@ function wien(d) {
   const p = {};
   new Intl.DateTimeFormat('en-GB', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).forEach(x => p[x.type] = x.value);
-  return { ymd: `${p.year}-${p.month}-${p.day}`, mo: +p.month, h: +p.hour, hm: `${p.hour}:${p.minute}` };
+  return { ymd: `${p.year}-${p.month}-${p.day}`, mo: +p.month, h: +p.hour, mi: +p.minute, hm: `${p.hour}:${p.minute}` };
 }
 function dayLabel(ymd) {
   const d = new Date(ymd + 'T12:00:00Z');
@@ -144,6 +148,12 @@ async function holeSmard() {
   const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
   return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
 }
+function drittel(arr) {                      // billigstes / teuerstes Drittel
+  return arr.map(x => {
+    const billiger = arr.filter(y => y.gesamt < x.gesamt).length, teurer = arr.filter(y => y.gesamt > x.gesamt).length;
+    return billiger < arr.length / 3 ? 'günstig' : teurer < arr.length / 3 ? 'teuer' : 'mittel';
+  });
+}
 async function load() {
   try {
     const now = Date.now(), tage = [wien(new Date(now)).ymd, wien(new Date(now + 24 * 3600e3)).ymd];
@@ -155,12 +165,13 @@ async function load() {
     // nur vollständige Tage (mindestens 23 Stunden, wegen der Zeitumstellung)
     const list = tage.flatMap(t => { const tag = alle.filter(x => x.ymd === t); return tag.length >= 92 ? tag : []; });
     if (!list.some(x => x.ymd === tage[0])) throw new Error('keine Preise für heute');
-    tage.forEach(t => {                       // billigstes / teuerstes Drittel des Tages
+    tage.forEach(t => {
       const arr = list.filter(x => x.ymd === t);
-      arr.forEach(x => {
-        const billiger = arr.filter(y => y.gesamt < x.gesamt).length, teurer = arr.filter(y => y.gesamt > x.gesamt).length;
-        x.stufe = billiger < arr.length / 3 ? 'günstig' : teurer < arr.length / 3 ? 'teuer' : 'mittel';
-      });
+      drittel(arr).forEach((stufe, i) => { arr[i].stufe = stufe; });
+      // Stufe je Stunde (Mittel der 4 Viertelstunden), damit der Ton nicht jede Viertelstunde kommt
+      const std = [...new Set(arr.map(x => x.h))].map(h => arr.filter(x => x.h === h));
+      const mittel = std.map(q => ({ gesamt: q.reduce((a, x) => a + x.gesamt, 0) / q.length }));
+      drittel(mittel).forEach((stufe, i) => std[i].forEach(x => { x.stdStufe = stufe; }));
     });
     hours = list.sort((a, b) => a.start - b.start);
     lastFetch = new Date();
@@ -206,18 +217,61 @@ function render() {
   renderDay(0, w.ymd, nowTs);
   renderDay(1, wien(new Date(nowTs + 24 * 3600e3)).ymd, nowTs);
   renderLueften(w);
+  // Nachtmodus und Töne
+  const nacht = w.h >= 23 || w.h < 6;
+  document.body.classList.toggle('night', nacht && nowTs > wachBis);
+  if (cur && !nacht) {
+    if (tonStufe && cur.stdStufe !== tonStufe && cur.stdStufe !== 'mittel') ton(TON[cur.stdStufe]);
+    const b = besteLueftung(w.ymd, w.h);
+    if (b && b.trocknet && b.h === w.h && lueftGespielt !== b.teil) {
+      if (tonStufe) setTimeout(() => ton(TON['lüften']), 4000);      // nach einem Preiston
+      lueftGespielt = b.teil;
+    }
+  }
+  if (cur) tonStufe = cur.stdStufe;                                    // beim Öffnen still
   const stand = document.getElementById('stand');
   stand.textContent = lastFetch ? 'Stand ' + wien(lastFetch).hm : 'Lade Preise …';
   stand.className = fetchError ? 'err' : '';
   if (fetchError) stand.textContent = 'Fehler beim Laden: ' + fetchError + ' – neuer Versuch in 5 Min.';
+  if (!audio || audio.state !== 'running') stand.textContent += ' · Ton: einmal antippen';
+}
+
+// ---- Töne: Melodie bei Wechsel auf günstig/teuer, Kuckuck zur besten Lüftzeit ----
+const TON = {
+  'günstig': [[523, 1], [659, 1], [784, 1], [1047, 4]],    // C-Dur aufwärts
+  'teuer': [[880, 1], [659, 1], [523, 1], [440, 4]],       // a-Moll abwärts
+  'lüften': [[784, 1], [659, 3], [784, 1], [659, 4]],      // Kuckuck, Kuckuck
+};
+let audio = null, tonStufe = null, lueftGespielt = '', wachBis = 0;
+function ton(noten) {                                      // noten: [Hz, Schläge]
+  if (!audio || audio.state !== 'running') return;
+  let t = audio.currentTime + 0.05;
+  noten.forEach(([f, n]) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.3, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + n * 0.22 + 0.4);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + n * 0.22 + 0.45);
+    t += n * 0.22;
+  });
 }
 
 document.getElementById('quellenKnopf').addEventListener('click', ev => {
+  ev.stopPropagation();                        // soll nicht ins Vollbild schalten
   const q = document.getElementById('quellen');
   q.hidden = !q.hidden; ev.currentTarget.setAttribute('aria-expanded', String(!q.hidden));
 });
 // Bildschirm wach halten (wo unterstützt)
 async function keepAwake() { try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {} }
+// Antippen: Ton freischalten, Vollbild, nachts 1 Minute hell
+document.body.addEventListener('click', () => {
+  audio = audio || new AudioContext();
+  audio.resume();
+  keepAwake();
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  wachBis = Date.now() + 60e3; render(); setTimeout(render, 60e3 + 100);
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); load(); loadWetter(); } });
 
 load(); loadWetter(); keepAwake();
