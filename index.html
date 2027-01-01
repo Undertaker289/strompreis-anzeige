@@ -58,7 +58,7 @@
   </div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button>
-      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet. Wetter: Open-Meteo.com, CC BY 4.0.
+      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; falls SMARD für morgen noch fehlt: aWATTar (Stundenpreise). Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -150,7 +150,14 @@ async function holeSmard() {
   const wochen = (await holeJson(basis + 'index_quarterhour.json')).timestamps;
   const noetig = new Set([now, now + 24 * 3600e3].map(t => Math.max(...wochen.filter(w => w <= t))));
   const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
-  return dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
+  const liste = dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
+  // Reserve: fehlt morgen bei SMARD noch (ab Mittag), Stundenpreise von aWATTar in Viertelstunden teilen
+  const ende = Math.max(...liste.map(x => x.end));
+  if (ende < now + 12 * 3600e3) {
+    const aw = await holeJson(`https://api.awattar.at/v1/marketdata?start=${ende}&end=${ende + 24 * 3600e3}`).catch(() => ({ data: [] }));
+    aw.data.forEach(x => { for (let t = x.start_timestamp; t < x.end_timestamp; t += 900e3) liste.push({ start: t, end: t + 900e3, p: x.marketprice }); });
+  }
+  return liste;
 }
 function drittel(arr) {                      // billigstes / teuerstes Drittel
   return arr.map(x => {
