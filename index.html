@@ -58,7 +58,7 @@
   </div>
   <div class="foot">
     <span><button type="button" id="quellenKnopf" aria-expanded="false">Quellen</button>
-      <span id="quellen" hidden>Preise: Bundesnetzagentur | SMARD.de, CC BY 4.0, umgerechnet; falls SMARD für morgen noch fehlt: aWATTar (Stundenpreise). Wetter: Open-Meteo.com, CC BY 4.0.
+      <span id="quellen" hidden>Preise: eFriends (Tarif FLEX15), umgerechnet. Wetter: Open-Meteo.com, CC BY 4.0.
       Gesamtpreis = Börse (EPEX AT) brutto + 1,2 ct eFriends + 8,13 ct Netz &amp; Abgaben (Apr–Sep 10–16 Uhr 6,80 ct)</span></span>
     <span id="stand"></span>
   </div>
@@ -144,20 +144,12 @@ async function holeJson(url) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
-// Viertelstundenpreise AT von SMARD.de (eine Datei je Woche, der Index nennt die Wochenanfänge)
-async function holeSmard() {
-  const basis = 'https://www.smard.de/app/chart_data/4170/AT/', now = Date.now();
-  const wochen = (await holeJson(basis + 'index_quarterhour.json')).timestamps;
-  const noetig = new Set([now, now + 24 * 3600e3].map(t => Math.max(...wochen.filter(w => w <= t))));
-  const dateien = await Promise.all([...noetig].map(w => holeJson(`${basis}4170_AT_quarterhour_${w}.json`)));
-  const liste = dateien.flatMap(d => d.series).filter(([, p]) => p != null).map(([t, p]) => ({ start: t, end: t + 900e3, p }));
-  // Reserve: fehlt morgen bei SMARD noch (ab Mittag), Stundenpreise von aWATTar in Viertelstunden teilen
-  const ende = Math.max(...liste.map(x => x.end));
-  if (ende < now + 12 * 3600e3) {
-    const aw = await holeJson(`https://api.awattar.at/v1/marketdata?start=${ende}&end=${ende + 24 * 3600e3}`).catch(() => ({ data: [] }));
-    aw.data.forEach(x => { for (let t = x.start_timestamp; t < x.end_timestamp; t += 900e3) liste.push({ start: t, end: t + 900e3, p: x.marketprice }); });
-  }
-  return liste;
+// Viertelstundenpreise des eFriends-Tarifs FLEX15 für heute und morgen (cons = Börse + 1 ct netto Aufschlag, €/MWh netto)
+async function holePreise() {
+  const now = Date.now(), von = wien(new Date(now)).ymd, bis = wien(new Date(now + 48 * 3600e3)).ymd;
+  const d = await holeJson(`https://backendsvc.efriends.at/rest/v2.3/app/Prices/der%20bessere%20FLEX15/${von}/${bis}`);
+  if (!d.bSuccess) throw new Error('eFriends: ' + (d.error || 'keine Daten'));
+  return d.data.map(x => ({ start: Date.parse(x.startt), end: Date.parse(x.endt), p: x.cons - 10 }));   // p = Börsenpreis
 }
 function drittel(arr) {                      // billigstes / teuerstes Drittel
   return arr.map(x => {
@@ -168,7 +160,7 @@ function drittel(arr) {                      // billigstes / teuerstes Drittel
 async function load() {
   try {
     const now = Date.now(), tage = [wien(new Date(now)).ymd, wien(new Date(now + 24 * 3600e3)).ymd];
-    const alle = (await holeSmard()).map(x => {
+    const alle = (await holePreise()).map(x => {
       const w = wien(new Date(x.start)), sommer = w.mo >= 4 && w.mo <= 9 && w.h >= 10 && w.h < 16;
       return { start: x.start, end: x.end, ymd: w.ymd, h: w.h, hm: w.hm,
         gesamt: x.p / 10 * 1.2 + AUFSCHLAG + (sommer ? NETZ_SOMMER : NETZ) };   // €/MWh netto -> ct/kWh brutto
@@ -267,6 +259,9 @@ function render() {
   stand.textContent = lastFetch ? 'Stand ' + wien(lastFetch).hm : 'Lade Preise …';
   stand.className = fetchError ? 'err' : '';
   if (fetchError) stand.textContent = 'Fehler beim Laden: ' + fetchError + ' – neuer Versuch in 5 Min.';
+  else if (wien(new Date()).h >= 14 && !hours.some(x => x.ymd === wien(new Date(Date.now() + 24 * 3600e3)).ymd)) {
+    stand.textContent += ' · Preise für morgen fehlen bei eFriends'; stand.className = 'err';
+  }
   if (!audio || audio.state !== 'running') stand.textContent += ' · Ton: einmal antippen';
 }
 
