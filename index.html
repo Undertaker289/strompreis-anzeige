@@ -259,7 +259,7 @@ function render() {
   stand.textContent = lastFetch ? 'Stand ' + wien(lastFetch).hm : 'Lade Preise …';
   stand.className = fetchError ? 'err' : '';
   if (fetchError) stand.textContent = 'Fehler beim Laden: ' + fetchError + ' – neuer Versuch in 5 Min.';
-  else if (wien(new Date()).h >= 14 && !hours.some(x => x.ymd === wien(new Date(Date.now() + 24 * 3600e3)).ymd)) {
+  else if (wien(new Date()).h >= 18 && !hours.some(x => x.ymd === wien(new Date(Date.now() + 24 * 3600e3)).ymd)) {
     stand.textContent += ' · Preise für morgen fehlen bei eFriends'; stand.className = 'err';
   }
   if (!audio || audio.state !== 'running') stand.textContent += ' · Ton: einmal antippen';
