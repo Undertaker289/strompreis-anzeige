@@ -149,7 +149,8 @@ async function holePreise() {
   const now = Date.now(), von = wien(new Date(now)).ymd, bis = wien(new Date(now + 48 * 3600e3)).ymd;
   const d = await holeJson(`https://backendsvc.efriends.at/rest/v2.3/app/Prices/der%20bessere%20FLEX15/${von}/${bis}`);
   if (!d.bSuccess) throw new Error('eFriends: ' + (d.error || 'keine Daten'));
-  return d.data.map(x => ({ start: Date.parse(x.startt), end: Date.parse(x.endt), p: x.cons - 10 }));   // p = Börsenpreis
+  return d.data.filter(x => typeof x.cons === "number")   // vor der Veröffentlichung liefert eFriends leere Werte ("")
+    .map(x => ({ start: Date.parse(x.startt), end: Date.parse(x.endt), p: x.cons - 10 }));   // p = Börsenpreis
 }
 function drittel(arr) {                      // billigstes / teuerstes Drittel
   return arr.map(x => {
